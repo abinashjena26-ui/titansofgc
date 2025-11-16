@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Game Score Dashboard</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;font-size:16px}
+body{margin:0;padding:16px;background:#f4f7fb;color:#111}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+h1{font-size:1.1rem;margin:0}
+.controls{display:flex;gap:8px;flex-wrap:wrap}
+button,input,select{padding:8px;border-radius:6px;border:1px solid #cfd8e3;background:white}
+.card{background:white;border-radius:10px;padding:12px;margin-bottom:12px;box-shadow:0 1px 4px rgba(16,24,40,0.06)}
+.grid{display:grid;grid-template-columns:1fr 380px;gap:12px}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.players-list{display:flex;flex-direction:column;gap:8px}
+.player-row{display:flex;gap:8px;align-items:center}
+.player-name{flex:1}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px;border-bottom:1px solid #eef2f7;text-align:left}
+th{background:#fafbff;position:sticky;top:0}
+.leaderboard-row{display:flex;justify-content:space-between;gap:8px;padding:8px;border-radius:8px}
+.leader-idx{width:28px;text-align:center;font-weight:600}
+.small{font-size:0.9rem;color:#6b7280}
+.muted{color:#6b7280}
+.danger{background:#ffefef;border:1px solid #ffd2d2}
+.success{background:#effdf3;border:1px solid #a6f0bf}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.input-score{width:88px}
+.rounds{display:flex;flex-direction:column;gap:8px}
+.round-actions{display:flex;gap:8px;align-items:center}
+footer{font-size:0.85rem;color:#6b7280;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+<h1>Game Score Dashboard</h1>
+<div class="controls">
+<button id="addPlayerBtn">➕ Add player</button>
+<button id="addRoundBtn">➕ Add round</button>
+<button id="exportCsvBtn">Export CSV</button>
+<input id="importFile" type="file" accept=".csv" style="display:none" />
+<button id="importBtn">Import CSV</button>
+<button id="resetBtn" title="Clear all data">Reset</button>
+<button id="printBtn">Print</button>
+</div>
+</header>
+
+<div class="grid">
+<main>
+<section class="card">
+<h2 style="margin:0 0 8px 0">Players</h2>
+<div class="players-list" id="playersList">
+<!-- dynamic -->
+</div>
+<p class="small muted">Add players who will participate. Use the + Round button to create rounds and enter scores.</p>
+</section>
+
+<section class="card">
+<h2 style="margin:0 0 8px 0">Rounds & Scores</h2>
+<div id="roundsContainer" class="rounds">
+<!-- rounds dynamic -->
+</div>
+<p class="small muted">Each round has a column where you enter numeric scores for each player. Totals update automatically.</p>
+</section>
+
+<section class="card">
+<h2 style="margin:0 0 8px 0">All Scores Table</h2>
+<div style="overflow:auto">
+<table id="scoresTable">
+<!-- built dynamically -->
+</table>
+</div>
+</section>
+</main>
+
+<aside>
+<section class="card">
+<h2 style="margin:0 0 8px 0">Leaderboard</h2>
+<div id="leaderboard">
+<!-- dynamic -->
+</div>
+</section>
+
+<section class="card">
+<h2 style="margin:0 0 8px 0">Selected Player</h2>
+<div id="playerDetails" class="small muted">Click a player name to view details</div>
+</section>
+</aside>
+</div>
+
+<footer>
+Tip: Export to CSV to share. To host publicly, upload this single file to GitHub Pages or any static hosting.
+</footer>
+
+<script>
+/* Simple score dashboard
+Data model (stored in localStorage as 'scoreboard'):
+{
+players: [{id, name}],
+rounds: [{id, name}],
+scores: { "<playerId>": {"<roundId>": numericScore, ...}, ... }
+}
+*/
+
+const STORAGE_KEY = 'scoreboard_v1';
+
+// helpers
+const uid = () => Math.random().toString(36).slice(2,9);
+const $ = id => document.getElementById(id);
+
+let state = loadState();
+
+function loadState(){
+try {
+const raw = localStorage.getItem(STORAGE_KEY);
+if(raw) return JSON.parse(raw);
+} catch(e){}
+return { players: [], rounds: [], scores: {} };
+}
+
+function saveState(){
+localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+renderAll();
+}
+
+// initial render
+renderAll();
+
+// --- UI actions
+document.getElementById('addPlayerBtn').addEventListener('click',()=>{
+const name = prompt('Player name?');
+if(!name) return;
+const p = {id: uid(), name: name.trim()};
+state.players.push(p);
+state.players.sort((a,b)=>a.name.localeCompare(b.name));
+saveState();
+});
+
+document.getElementById('addRoundBtn').addEventListener('click',()=>{
+const name = prompt('Round name (e.g., R1 / Match 1)?','R'+(state.rounds.length+1));
+if(!name) return;
+const r = {id: uid(), name: name.trim()};
+state.rounds.push(r);
+saveState();
+});
+
+document.getElementById('resetBtn').addEventListener('click',()=>{
+if(!confirm('Reset all data? This cannot be undone.')) return;
+state = {players:[], rounds:[], scores:{}};
+saveState();
+});
+
+document.getElementById('exportCsvBtn').addEventListener('click',()=>{
+const csv = exportCSVText();
+const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url;
+a.download = 'scores.csv';
+document.body.appendChild(a);
+a.click();
+a.remove();
+URL.revokeObjectURL(url);
+});
+
+document.getElementById('importBtn').addEventListener('click',()=>{
+document.getElementById('importFile').click();
+});
+
+document.getElementById('importFile').addEventListener('change', async (e)=>{
+const f = e.target.files[0];
+if(!f) return;
+const txt = await f.text();
+if(!confirm('Importing CSV will replace current data. Continue?')) return;
+try {
+parseCSVImport(txt);
+saveState();
+alert('Imported successfully.');
+} catch(err){
+alert('Import failed: ' + (err.message || err));
+}
+e.target.value = '';
+});
+
+document.getElementById('printBtn').addEventListener('click',()=>{ window.print(); });
+
+// --- Rendering functions
+function renderAll(){
+renderPlayersList();
+renderRounds();
+renderScoresTable();
+renderLeaderboard();
+saveToLocal(); // ensure localStorage updated
+}
+
+function saveToLocal(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){} }
+
+function renderPlayersList(){
+const container = $('playersList');
+container.innerHTML = '';
+if(state.players.length === 0){
+const p = document.createElement('div');
+p.className = 'muted small';
+p.textContent = 'No players yet. Click "Add player".';
+container.appendChild(p);
+return;
+}
+state.players.forEach(pl=>{
+const row = document.createElement('div');
+row.className = 'player-row';
+const name = document.createElement('div');
+name.className = 'player-name';
+name.innerHTML = `<strong style="cursor:pointer" data-id="${pl.id}">${escapeHtml(pl.name)}</strong>`;
+name.querySelector('strong').addEventListener('click',()=>showPlayerDetails(pl.id));
+row.appendChild(name);
+
+const del = document.createElement('button');
+del.textContent = 'Delete';
+del.title = 'Remove player';
+del.addEventListener('click', ()=>{
+if(!confirm('Remove player "'+pl.name+'"?')) return;
+// remove player and their scores
+state.players = state.players.filter(x=>x.id !== pl.id);
+delete state.scores[pl.id];
+saveState();
+});
+row.appendChild(del);
+container.appendChild(row);
+});
+}
+
+function renderRounds(){
+const container = $('roundsContainer');
+container.innerHTML = '';
+if(state.rounds.length===0){
+const p = document.createElement('div');
+p.className = 'muted small';
+p.textContent = 'No rounds yet. Click "Add round".';
+container.appendChild(p);
+return;
+}
+
+state.rounds.forEach((r, rIdx)=>{
+const box = document.createElement('div');
+box.className = 'card';
+const header = document.createElement('div');
+header.style.display='flex'; header.style.justifyContent='space-between'; header.style.alignItems='center';
+header.innerHTML = `<strong>${escapeHtml(r.name)}</strong>`;
+const right = document.createElement('div');
+right.className = 'round-actions';
+const rename = document.createElement('button');
+rename.textContent='Rename';
+rename.addEventListener('click', ()=>{
+const nn = prompt('Round new name', r.name);
+if(!nn) return;
+r.name = nn.trim();
+saveState();
+});
+const del = document.createElement('button');
+del.textContent='Delete';
+del.className='danger';
+del.addEventListener('click', ()=>{
+if(!confirm('Delete round "'+r.name+'"? Scores for this round will be removed.')) return;
+// remove round and scores
+state.rounds = state.rounds.filter(x=>x.id!==r.id);
+for(const pid of Object.keys(state.scores)){
+if(state.scores[pid] && state.scores[pid][r.id] !== undefined){
+delete state.scores[pid][r.id];
+}
+}
+saveState();
+});
+right.appendChild(rename);
+right.appendChild(del);
+header.appendChild(right);
+box.appendChild(header);
+
+// scores inputs
+const list = document.createElement('div');
+list.style.marginTop='8px';
+if(state.players.length===0){
+const n = document.createElement('div'); n.className='small muted'; n.textContent='Add players to input scores.';
+list.appendChild(n);
+} else {
+state.players.forEach(pl=>{
+const row = document.createElement('div');
+row.style.display='flex'; row.style.gap='8px'; row.style.alignItems='center'; row.style.marginBottom='6px';
+const name = document.createElement('div'); name.style.flex='1'; name.textContent = pl.name;
+const input = document.createElement('input');
+input.type='number'; input.step='any'; input.className='input-score';
+const curVal = (state.scores[pl.id] && state.scores[pl.id][r.id] !== undefined) ? state.scores[pl.id][r.id] : '';
+input.value = curVal;
+input.addEventListener('input', ()=>{
+const v = input.value;
+if(!state.scores[pl.id]) state.scores[pl.id] = {};
+if(v === '') {
+delete state.scores[pl.id][r.id];
+} else {
+// store numeric value - parse carefully
+const num = Number(v);
+if(!Number.isFinite(num)){ input.classList.add('danger'); } else {
+input.classList.remove('danger');
+state.scores[pl.id][r.id] = num;
+}
+}
+saveState();
+});
+row.appendChild(name); row.appendChild(input);
+list.appendChild(row);
+});
+}
+box.appendChild(list);
+container.appendChild(box);
+});
+}
+
+function renderScoresTable(){
+const table = $('scoresTable');
+table.innerHTML = '';
+const trHead = document.createElement('tr');
+const thName = document.createElement('th'); thName.textContent='Player';
+trHead.appendChild(thName);
+state.rounds.forEach(r=>{
+const th = document.createElement('th'); th.textContent = r.name;
+trHead.appendChild(th);
+});
+const thTotal = document.createElement('th'); thTotal.textContent='Total';
+trHead.appendChild(thTotal);
+table.appendChild(trHead);
+
+state.players.forEach(pl=>{
+const tr = document.createElement('tr');
+const tdName = document.createElement('td');
+tdName.innerHTML = `<strong style="cursor:pointer" data-id="${pl.id}">${escapeHtml(pl.name)}</strong>`;
+tdName.querySelector('strong').addEventListener('click', ()=>showPlayerDetails(pl.id));
+tr.appendChild(tdName);
+let total = 0;
+state.rounds.forEach(r=>{
+const td = document.createElement('td');
+const val = (state.scores[pl.id] && state.scores[pl.id][r.id] !== undefined) ? state.scores[pl.id][r.id] : '';
+td.textContent = (val === '') ? '-' : String(val);
+if(val !== '') total += Number(val);
+tr.appendChild(td);
+});
+const tdTotal = document.createElement('td');
+tdTotal.innerHTML = '<strong>' + (state.rounds.length ? String(total) : '-') + '</strong>';
+tr.appendChild(tdTotal);
+table.appendChild(tr);
+});
+}
+
+function renderLeaderboard(){
+const container = $('leaderboard');
+container.innerHTML = '';
+if(state.players.length===0){
+container.innerHTML = '<div class="small muted">No players yet.</div>';
+return;
+}
+// compute totals
+const rows = state.players.map(pl=>{
+let total = 0;
+if(state.scores[pl.id]){
+for(const r of state.rounds){
+const v = state.scores[pl.id][r.id];
+if(v !== undefined && v !== null && v !== '') total += Number(v);
+}
+}
+return {id:pl.id, name:pl.name, total};
+});
+rows.sort((a,b)=>b.total - a.total || a.name.localeCompare(b.name));
+rows.forEach((row, idx)=>{
+const div = document.createElement('div');
+div.className = 'leaderboard-row';
+div.innerHTML = `<div style="display:flex;align-items:center;gap:8px"><div class="leader-idx">${idx+1}</div><div><strong style="cursor:pointer" data-id="${row.id}">${escapeHtml(row.name)}</strong><div class="small muted">Total: ${row.total}</div></div></div><div><button data-id="${row.id}">Details</button></div>`;
+div.querySelector('strong').addEventListener('click', ()=>showPlayerDetails(row.id));
+div.querySelector('button').addEventListener('click', ()=>showPlayerDetails(row.id));
+container.appendChild(div);
+});
+}
+
+// player detail popup (simple)
+function showPlayerDetails(playerId){
+const pl = state.players.find(p=>p.id===playerId);
+if(!pl) return alert('Player not found');
+let msg = 'Name: ' + pl.name + '\\n\\n';
+msg += 'Round scores:\\n';
+let total = 0;
+state.rounds.forEach(r=>{
+const v = (state.scores[playerId] && state.scores[playerId][r.id] !== undefined) ? state.scores[playerId][r.id] : '-';
+msg += ` ${r.name}: ${v}\\n`;
+if(v !== '-') total += Number(v);
+});
+msg += '\\nTotal: ' + total;
+alert(msg);
+}
+
+// CSV export / import
+function exportCSVText(){
+// Header: Player,Round1,Round2,...,Total (but totals computed)
+const header = ['Player', ...state.rounds.map(r=>r.name)];
+const rows = [header.join(',')];
+for(const pl of state.players){
+const values = [escapeCsv(pl.name)];
+for(const r of state.rounds){
+const v = (state.scores[pl.id] && state.scores[pl.id][r.id] !== undefined) ? state.scores[pl.id][r.id] : '';
+values.push(String(v));
+}
+rows.push(values.join(','));
+}
+return rows.join('\\n');
+}
+
+function parseCSVImport(text){
+// Very basic CSV parse: first row contains header with round names
+const lines = text.split(/\\r?\\n/).filter(Boolean);
+if(lines.length < 1) throw new Error('CSV must contain header');
+const headerParts = splitCsvLine(lines[0]);
+if(headerParts.length < 1) throw new Error('Invalid header');
+// headerParts[0] should be "Player"
+const roundNames = headerParts.slice(1);
+// rebuild state
+const newPlayers = [];
+const newRounds = [];
+const newScores = {};
+// create rounds
+roundNames.forEach(rn => newRounds.push({id: uid(), name: rn || 'R'}));
+for(let i=1;i<lines.length;i++){
+const parts = splitCsvLine(lines[i]);
+if(parts.length ===0) continue;
+const playerName = parts[0];
+const pid = uid();
+newPlayers.push({id: pid, name: playerName});
+newScores[pid] = {};
+for(let j=0;j<roundNames.length;j++){
+const cell = parts[1+j];
+if(cell !== undefined && cell !== ''){
+const num = Number(cell);
+if(Number.isFinite(num)) newScores[pid][ newRounds[j].id ] = num;
+}
+}
+}
+state.players = newPlayers;
+state.rounds = newRounds;
+state.scores = newScores;
+}
+
+// CSV utilities
+function escapeCsv(v){
+if(v==null) return '';
+v = String(v);
+if(/[",\\n]/.test(v)) return '"' + v.replace(/"/g,'""') + '"';
+return v;
+}
+function splitCsvLine(line){
+// basic parser handling quoted fields
+const res = [];
+let cur = '', inQuotes = false;
+for(let i=0;i<line.length;i++){
+const ch = line[i];
+if(inQuotes){
+if(ch === '"'){
+if(line[i+1] === '"'){ cur += '"'; i++; } else { inQuotes = false; }
+} else cur += ch;
+} else {
+if(ch === '"'){ inQuotes = true; }
+else if(ch === ','){ res.push(cur); cur=''; }
+else cur += ch;
+}
+}
+res.push(cur);
+return res;
+}
+
+// small escape for html injection
+function escapeHtml(s){
+if(s==null) return '';
+return String(s).replace(/[&<>"]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
